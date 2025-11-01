@@ -190,6 +190,8 @@ void draw(void)
 			}
 		}
 
+		baseline = win_height - font->descent - shadow;
+
 		if(!shadow) {
 			XSetForeground(dpy, gc, textcolor.pixel);
 			XFillRectangle(dpy, win, gc, 0, 0, win_width, win_height);
@@ -197,14 +199,13 @@ void draw(void)
 			XSetForeground(dpy, gc, shadowcolor.pixel);
 			XFillRectangle(dpy, win, gc, 0, 0, win_width, win_height);
 			XSetForeground(dpy, gc, textcolor.pixel);
-			XDrawString(dpy, win, gc, 0, win_height - font->descent, textbuf, len);
+			XDrawString(dpy, win, gc, 0, baseline, textbuf, len);
 		}
 
 		XSetForeground(dpy, gcmask, 0);
 		XFillRectangle(dpy, mask, gcmask, 0, 0, win_width, win_height);
 		XSetForeground(dpy, gcmask, 1);
 
-		baseline = win_height - font->descent;
 		XDrawString(dpy, mask, gcmask, 0, baseline, textbuf, len);
 		if(shadow) {
 			XDrawString(dpy, mask, gcmask, shadow, baseline + shadow, textbuf, len);
