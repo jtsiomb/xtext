@@ -167,10 +167,6 @@ end:
 
 void draw(void)
 {
-	int i, j, scanbytes;
-	unsigned int *src, pix, rgbmask;
-	unsigned char *dst, bits;
-
 	if(len) {
 		if(!mask) {
 			if(!(mask = XCreatePixmap(dpy, rootwin, win_width, win_height, 1))) {
@@ -199,7 +195,7 @@ void draw(void)
 
 void update(void)
 {
-	int i, width, height;
+	int width, height;
 
 	width = XTextWidth(font, textbuf, len);
 	height = font->ascent + font->descent;
