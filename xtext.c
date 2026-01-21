@@ -1,0 +1,384 @@
+/*
+xtext - an X program for displaying shaped text banners
+Copyright (c) 2026  John Tsiombikas <nuclear@mutantstargoat.com>
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include <X11/Xlib.h>
+#include <X11/extensions/shape.h>
+
+typedef struct {
+	unsigned long flags;
+	unsigned long functions;
+	unsigned long decorations;
+	long inputMode;
+	unsigned long status;
+} PropMwmHints;
+
+#define PROP_MWM_HINTS_ELEMENTS		5
+#define MWM_HINTS_DECORATIONS		2
+
+Display *dpy;
+int scr;
+Window rootwin, win;
+Atom xa_wm_proto, xa_wm_delwin, xa_mwm_hints;
+GC gc, gcmask;
+Colormap cmap;
+XFontStruct *font;
+int shape_ev_base, shape_err_base;
+Pixmap mask;
+const char *fontspec = "-*-helvetica-bold-r-normal-*-34-*";
+const char *colorstr;
+
+int win_width, win_height;
+const char *init_text;
+
+#define MAX_TEXT_SIZE	256
+char textbuf[MAX_TEXT_SIZE];
+int cur, len;
+
+void update(void);
+int proc_event(XEvent *ev);
+int parse_args(int argc, char **argv);
+
+
+int main(int argc, char **argv)
+{
+	XSetWindowAttributes xattr;
+	XTextProperty txprop;
+	unsigned int xattr_mask, evmask;
+	XEvent ev;
+	static const char *title = "xtext";
+	PropMwmHints mwmhints;
+
+	if(parse_args(argc, argv) == -1) {
+		return 1;
+	}
+
+	if(!(dpy = XOpenDisplay(0))) {
+		fprintf(stderr, "failed to connect to the X server\n");
+		return 1;
+	}
+	scr = DefaultScreen(dpy);
+	rootwin = RootWindow(dpy, scr);
+	xa_wm_proto = XInternAtom(dpy, "WM_PROTOCOLS", False);
+	xa_wm_delwin = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
+	xa_mwm_hints = XInternAtom(dpy, "_MOTIF_WM_HINTS", False);
+
+	if(!XShapeQueryExtension(dpy, &shape_ev_base, &shape_err_base)) {
+		fprintf(stderr, "X server doesn't support the shape extension\n");
+		XCloseDisplay(dpy);
+		return 1;
+	}
+
+	xattr.background_pixel = BlackPixel(dpy, scr);
+	xattr.colormap = cmap = DefaultColormap(dpy, scr);
+	xattr_mask = CWBackPixel | CWColormap;
+
+	if(!(win = XCreateWindow(dpy, rootwin, 0, 0, 128, 128, 0, CopyFromParent, InputOutput,
+					CopyFromParent, xattr_mask, &xattr))) {
+		fprintf(stderr, "failed to create window\n");
+		XCloseDisplay(dpy);
+		return 1;
+	}
+	evmask = StructureNotifyMask | ExposureMask | KeyPressMask;
+	XSelectInput(dpy, win, evmask);
+
+	if(XStringListToTextProperty((char**)&title, 1, &txprop)) {
+		XSetWMName(dpy, win, &txprop);
+		XSetWMIconName(dpy, win, &txprop);
+	}
+	XSetWMProtocols(dpy, win, &xa_wm_delwin, 1);
+
+	memset(&mwmhints, 0, sizeof mwmhints);
+	mwmhints.flags = MWM_HINTS_DECORATIONS;
+	XChangeProperty(dpy, win, xa_mwm_hints, xa_mwm_hints, 32, PropModeReplace,
+			(unsigned char*)&mwmhints, PROP_MWM_HINTS_ELEMENTS);
+
+	gc = XCreateGC(dpy, win, 0, 0);
+	XSetForeground(dpy, gc, WhitePixel(dpy, scr));
+	XSetBackground(dpy, gc, BlackPixel(dpy, scr));
+
+	if((font = XLoadQueryFont(dpy, fontspec))) {
+		XSetFont(dpy, gc, font->fid);
+	} else {
+		fprintf(stderr, "failed to load font: %s\n", fontspec);
+		font = XQueryFont(dpy, XGContextFromGC(gc));
+	}
+
+	if(colorstr) {
+		XColor color;
+		unsigned int r, g, b;
+
+		if(isxdigit(colorstr[0]) && sscanf(colorstr, "%2x%2x%2x", &r, &g, &b) == 3) {
+			color.red = r | (r << 8);
+			color.green = g | (g << 8);
+			color.blue = b | (b << 8);
+		} else {
+			if(!XParseColor(dpy, cmap, colorstr, &color)) {
+				fprintf(stderr, "no such color: %s\n", colorstr);
+				goto end;
+			}
+		}
+
+		XAllocColor(dpy, cmap, &color);
+		XSetForeground(dpy, gc, color.pixel);
+	}
+
+	if(init_text) {
+		len = strlen(init_text);
+		if(strlen(init_text) >= MAX_TEXT_SIZE) {
+			memcpy(textbuf, init_text, MAX_TEXT_SIZE);
+			len = MAX_TEXT_SIZE;
+		} else {
+			strcpy(textbuf, init_text);
+		}
+		cur = len;
+		update();
+	}
+
+	XMapWindow(dpy, win);
+
+	do {
+		XNextEvent(dpy, &ev);
+	} while(proc_event(&ev) == 0);
+
+end:
+	XCloseDisplay(dpy);
+	return 0;
+}
+
+void draw(void)
+{
+	int i, j, scanbytes;
+	unsigned int *src, pix, rgbmask;
+	unsigned char *dst, bits;
+
+	if(len) {
+		if(!mask) {
+			if(!(mask = XCreatePixmap(dpy, rootwin, win_width, win_height, 1))) {
+				fprintf(stderr, "failed to create pixmap\n");
+				return;
+			}
+			if(!gcmask) {
+				gcmask = XCreateGC(dpy, mask, 0, 0);
+				XSetBackground(dpy, gcmask, 0);
+				XSetFont(dpy, gcmask, font->fid);
+			}
+		}
+
+		XDrawString(dpy, win, gc, 0, win_height - font->descent, textbuf, len);
+
+		XSetForeground(dpy, gcmask, 0);
+		XFillRectangle(dpy, mask, gcmask, 0, 0, win_width, win_height);
+		XSetForeground(dpy, gcmask, 1);
+		XDrawString(dpy, mask, gcmask, 0, win_height - font->descent, textbuf, len);
+
+		XShapeCombineMask(dpy, win, ShapeBounding, 0, 0, mask, ShapeSet);
+	} else {
+		XShapeCombineMask(dpy, win, ShapeBounding, 0, 0, None, ShapeSet);
+	}
+}
+
+void update(void)
+{
+	int i, width, height;
+
+	width = XTextWidth(font, textbuf, len);
+	height = font->ascent + font->descent;
+
+	if(width && height) {
+		XResizeWindow(dpy, win, width, height);
+	} else {
+		XClearArea(dpy, win, 0, 0, 0, 0, True);
+	}
+
+	/*
+	putchar('[');
+	for(i=0; i<len; i++) {
+		if(cur == i) putchar('|');
+		putchar(textbuf[i]);
+	}
+	if(cur == len) putchar('|');
+	fputs("]\n", stdout);
+	*/
+}
+
+void insert(int c)
+{
+	if(len >= MAX_TEXT_SIZE) return;
+
+	if(cur == len) {
+		textbuf[cur++] = c;
+	} else {
+		memmove(textbuf + cur + 1, textbuf + cur, len - cur);
+		textbuf[cur++] = c;
+	}
+	len++;
+
+	update();
+}
+
+void delete(int rel)
+{
+	if(rel < 0) {
+		/* backspace */
+		if(cur == 0) return;
+
+		if(cur == len) {
+			textbuf[--cur] = 0;
+		} else {
+			memmove(textbuf + cur - 1, textbuf + cur, len - cur);
+			cur--;
+		}
+	} else {
+		/* delete */
+		if(cur == len) return;
+
+		memmove(textbuf + cur, textbuf + cur + 1, len - cur - 1);
+	}
+	len--;
+
+	update();
+}
+
+int proc_event(XEvent *ev)
+{
+	int i, count;
+	KeySym sym;
+	char keybuf[64];
+
+	switch(ev->type) {
+	case ConfigureNotify:
+		if(ev->xconfigure.width != win_width || ev->xconfigure.height != win_height) {
+			win_width = ev->xconfigure.width;
+			win_height = ev->xconfigure.height;
+
+			if(mask) {
+				XFreePixmap(dpy, mask);
+				mask = 0;
+			}
+		}
+		break;
+
+	case Expose:
+		if(ev->xexpose.count > 0) break;
+		draw();
+		break;
+
+	case KeyPress:
+		if((sym = XLookupKeysym(&ev->xkey, 0)) != NoSymbol) {
+			switch(sym) {
+			case XK_q:
+			case XK_Q:
+				if(ev->xkey.state & ControlMask) {
+					return -1;
+				}
+				break;
+
+			case XK_BackSpace:
+				delete(-1);
+				return 0;
+			case XK_Delete:
+				delete(0);
+				return 0;
+
+			case XK_Home:
+				cur = 0;
+				update();
+				return 0;
+			case XK_End:
+				cur = len;
+				update();
+				return 0;
+
+			case XK_Left:
+				if(cur) {
+					cur--;
+					update();
+				}
+				return 0;
+			case XK_Right:
+				if(cur < len) {
+					cur++;
+					update();
+				}
+				return 0;
+
+			default:
+				break;
+			}
+		}
+
+		if((count = XLookupString(&ev->xkey, keybuf, sizeof keybuf, &sym, 0))) {
+			for(i=0; i<count; i++) {
+				if(isprint(keybuf[i])) {
+					insert(keybuf[i]);
+				}
+			}
+		}
+		break;
+
+	case ClientMessage:
+		if(ev->xclient.message_type == xa_wm_proto) {
+			if(ev->xclient.data.l[0] == xa_wm_delwin) {
+				return -1;
+			}
+		}
+		break;
+
+	default:
+		break;
+	}
+
+	return 0;
+}
+
+int parse_args(int argc, char **argv)
+{
+	int i;
+
+	for(i=1; i<argc; i++) {
+		if(strcmp(argv[i], "-font") == 0) {
+			if(!argv[++i]) {
+				fprintf(stderr, "-font must be followed by a font string\n");
+				return -1;
+			}
+			fontspec = argv[i];
+
+		} else if(strcmp(argv[i], "-color") == 0) {
+			if(!argv[++i]) {
+				fprintf(stderr, "-color must be followed by a color\n");
+				return -1;
+			}
+			colorstr = argv[i];
+
+		} else {
+			if(argv[i][0] == '-' || init_text) {
+				printf("Usage: %s [-font <fontspec>] [-color <colorname>]\n", argv[0]);
+				if(strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "-help") == 0) {
+					exit(0);
+				}
+				return -1;
+			}
+			init_text = argv[i];
+		}
+	}
+
+	return 0;
+}
