@@ -45,7 +45,7 @@ XFontStruct *font;
 int shape_ev_base, shape_err_base;
 Pixmap mask;
 const char *fontspec = "-*-helvetica-bold-r-normal-*-34-*";
-const char *colorstr;
+const char *colorstr, *shadcolstr;
 
 int win_width, win_height;
 const char *init_text;
@@ -54,10 +54,20 @@ const char *init_text;
 char textbuf[MAX_TEXT_SIZE];
 int cur, len;
 
+XColor textcolor, shadowcolor;
+int shadow;
+
 void update(void);
 int proc_event(XEvent *ev);
+const char *parse_font(char *fontstr);
+int parse_color(XColor *col, const char *str);
 int parse_args(int argc, char **argv);
 
+enum {XPOINTS = 1, XLINES, XTRIANGLES, XQUADS, XLINESTRIP, XPOLYGON, XPOLYCONCAVE};
+
+void x_begin(int xprim);
+void x_end(void);
+void x_vertex(int x, int y);
 
 int main(int argc, char **argv)
 {
@@ -113,8 +123,6 @@ int main(int argc, char **argv)
 			(unsigned char*)&mwmhints, PROP_MWM_HINTS_ELEMENTS);
 
 	gc = XCreateGC(dpy, win, 0, 0);
-	XSetForeground(dpy, gc, WhitePixel(dpy, scr));
-	XSetBackground(dpy, gc, BlackPixel(dpy, scr));
 
 	if((font = XLoadQueryFont(dpy, fontspec))) {
 		XSetFont(dpy, gc, font->fid);
@@ -124,22 +132,22 @@ int main(int argc, char **argv)
 	}
 
 	if(colorstr) {
-		XColor color;
-		unsigned int r, g, b;
-
-		if(isxdigit(colorstr[0]) && sscanf(colorstr, "%2x%2x%2x", &r, &g, &b) == 3) {
-			color.red = r | (r << 8);
-			color.green = g | (g << 8);
-			color.blue = b | (b << 8);
-		} else {
-			if(!XParseColor(dpy, cmap, colorstr, &color)) {
-				fprintf(stderr, "no such color: %s\n", colorstr);
-				goto end;
-			}
+		if(parse_color(&textcolor, colorstr) == -1) {
+			fprintf(stderr, "no such color: %s\n", colorstr);
+			goto end;
 		}
-
-		XAllocColor(dpy, cmap, &color);
-		XSetForeground(dpy, gc, color.pixel);
+		XAllocColor(dpy, cmap, &textcolor);
+	} else {
+		textcolor.pixel = WhitePixel(dpy, scr);
+	}
+	if(shadcolstr) {
+		if(parse_color(&shadowcolor, shadcolstr) == -1) {
+			fprintf(stderr, "no such color: %s\n", shadcolstr);
+			goto end;
+		}
+		XAllocColor(dpy, cmap, &shadowcolor);
+	} else {
+		shadowcolor.pixel = BlackPixel(dpy, scr);
 	}
 
 	if(init_text) {
@@ -167,6 +175,8 @@ end:
 
 void draw(void)
 {
+	int baseline;
+
 	if(len) {
 		if(!mask) {
 			if(!(mask = XCreatePixmap(dpy, rootwin, win_width, win_height, 1))) {
@@ -180,15 +190,43 @@ void draw(void)
 			}
 		}
 
-		XDrawString(dpy, win, gc, 0, win_height - font->descent, textbuf, len);
+		if(!shadow) {
+			XSetForeground(dpy, gc, textcolor.pixel);
+			XFillRectangle(dpy, win, gc, 0, 0, win_width, win_height);
+		} else {
+			XSetForeground(dpy, gc, shadowcolor.pixel);
+			XFillRectangle(dpy, win, gc, 0, 0, win_width, win_height);
+			XSetForeground(dpy, gc, textcolor.pixel);
+			XDrawString(dpy, win, gc, 0, win_height - font->descent, textbuf, len);
+		}
 
 		XSetForeground(dpy, gcmask, 0);
 		XFillRectangle(dpy, mask, gcmask, 0, 0, win_width, win_height);
 		XSetForeground(dpy, gcmask, 1);
-		XDrawString(dpy, mask, gcmask, 0, win_height - font->descent, textbuf, len);
+
+		baseline = win_height - font->descent;
+		XDrawString(dpy, mask, gcmask, 0, baseline, textbuf, len);
+		if(shadow) {
+			XDrawString(dpy, mask, gcmask, shadow, baseline + shadow, textbuf, len);
+		}
 
 		XShapeCombineMask(dpy, win, ShapeBounding, 0, 0, mask, ShapeSet);
 	} else {
+		XSetForeground(dpy, gc, shadowcolor.pixel);
+		XFillRectangle(dpy, win, gc, 0, 0, win_width, win_height);
+		XSetForeground(dpy, gc, textcolor.pixel);
+
+		x_begin(XQUADS);
+		x_vertex(0, 0);
+		x_vertex(win_width - 5, win_height);
+		x_vertex(win_width, win_height);
+		x_vertex(5, 0);
+		x_vertex(0, win_height);
+		x_vertex(5, win_height);
+		x_vertex(win_width, 0);
+		x_vertex(win_width - 5, 0);
+		x_end();
+
 		XShapeCombineMask(dpy, win, ShapeBounding, 0, 0, None, ShapeSet);
 	}
 }
@@ -197,8 +235,8 @@ void update(void)
 {
 	int width, height;
 
-	width = XTextWidth(font, textbuf, len);
-	height = font->ascent + font->descent;
+	width = XTextWidth(font, textbuf, len) + shadow;
+	height = font->ascent + font->descent + shadow;
 
 	if(width && height) {
 		XResizeWindow(dpy, win, width, height);
@@ -383,6 +421,24 @@ const char *parse_font(char *fontstr)
 	return buf;
 }
 
+int parse_color(XColor *col, const char *str)
+{
+	unsigned int r, g, b;
+
+	if(*str == '#') str++;
+
+	if(isxdigit(str[0]) && sscanf(str, "%2x%2x%2x", &r, &g, &b) == 3) {
+		col->red = r | (r << 8);
+		col->green = g | (g << 8);
+		col->blue = b | (b << 8);
+	} else {
+		if(!XParseColor(dpy, cmap, str, col)) {
+			return -1;
+		}
+	}
+	return 0;
+}
+
 int parse_args(int argc, char **argv)
 {
 	int i;
@@ -398,6 +454,13 @@ int parse_args(int argc, char **argv)
 				return -1;
 			}
 
+		} else if(strcmp(argv[i], "-shadow") == 0) {
+			if(!argv[++i] || !isdigit(argv[i][0])) {
+				fprintf(stderr, "-shadow must be followed by an offset\n");
+				return -1;
+			}
+			shadow = atoi(argv[i]);
+
 		} else if(strcmp(argv[i], "-color") == 0) {
 			if(!argv[++i]) {
 				fprintf(stderr, "-color must be followed by a color\n");
@@ -405,9 +468,23 @@ int parse_args(int argc, char **argv)
 			}
 			colorstr = argv[i];
 
+		} else if(strcmp(argv[i], "-shadcol") == 0) {
+			if(!argv[++i]) {
+				fprintf(stderr, "-shadcol must be followed by a color\n");
+				return -1;
+			}
+			shadcolstr = argv[i];
+
 		} else {
 			if(argv[i][0] == '-' || init_text) {
-				printf("Usage: %s [-font <fontspec>] [-color <colorname>]\n", argv[0]);
+				printf("Usage: %s [options] [text]\n", argv[0]);
+				printf("Options:\n");
+				printf(" -font <X font desc>\n");
+				printf(" -font <font name>[:<size>:b:i]\n");
+				printf(" -shadow <offset>\n");
+				printf(" -color|-shadcol <X color name>\n");
+				printf(" -color|-shadcol <html-style hex color>\n");
+				printf(" -h|-help\n");
 				if(strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "-help") == 0) {
 					exit(0);
 				}
@@ -418,4 +495,69 @@ int parse_args(int argc, char **argv)
 	}
 
 	return 0;
+}
+
+
+static int prim;
+static int nverts;
+static XPoint verts[128];
+
+void x_begin(int xprim)
+{
+	prim = xprim;
+	nverts = 0;
+}
+
+void x_end(void)
+{
+	XPoint *vptr;
+
+	if(!nverts) return;
+
+	switch(prim) {
+	case XPOINTS:
+		XDrawPoints(dpy, win, gc, vptr, nverts, CoordModeOrigin);
+		break;
+
+	case XLINES:
+		XDrawSegments(dpy, win, gc, (XSegment*)vptr, nverts / 2);
+		break;
+
+	case XLINESTRIP:
+		XDrawLines(dpy, win, gc, vptr, nverts, CoordModeOrigin);
+		break;
+
+	case XTRIANGLES:
+	case XQUADS:
+		vptr = verts;
+		while(nverts >= prim) {
+			XFillPolygon(dpy, win, gc, vptr, prim, Convex, CoordModeOrigin);
+			vptr += prim;
+			nverts -= prim;
+		}
+		break;
+
+	case XPOLYGON:
+		XFillPolygon(dpy, win, gc, verts, nverts, Convex, CoordModeOrigin);
+		break;
+
+	case XPOLYCONCAVE:
+		XFillPolygon(dpy, win, gc, verts, nverts, Nonconvex, CoordModeOrigin);
+		break;
+
+	default:
+		break;
+	}
+
+	nverts = 0;
+}
+
+void x_vertex(int x, int y)
+{
+	if(nverts >= sizeof verts) {
+		x_end();
+	}
+
+	verts[nverts].x = x;
+	verts[nverts++].y = y;
 }
