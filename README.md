@@ -2,6 +2,8 @@ xtext
 =====
 Xtext is a simple X utility for displaying shaped text banners.
 
+![xtext shot](http://nuclear.mutantstargoat.com/sw/misc/xtext_shadow.png)
+
 Usage
 -----
 You can start with some initial text from the command line, or start with a
