@@ -347,6 +347,42 @@ int proc_event(XEvent *ev)
 	return 0;
 }
 
+const char *parse_font(char *fontstr)
+{
+	static char buf[256];
+	char *name, *tok;
+	int bold = 0;
+	int italic = 0;
+	int ptsz = 64;
+
+	if(fontstr[0] == '-' || fontstr[0] == '*') {
+		return fontstr;
+	}
+
+	if(!(name = strtok(fontstr, ":,"))) {
+		return 0;
+	}
+	while((tok = strtok(0, ":, "))) {
+		if(strcmp(tok, "b") == 0 || strcmp(tok, "bold") == 0) {
+			bold = 1;
+		} else if(strcmp(tok, "i") == 0 || strcmp(tok, "italic") == 0) {
+			italic = 1;
+		} else if(isdigit(tok[0])) {
+			if((ptsz = atoi(tok)) <= 0) {
+				fprintf(stderr, "invalid font point size: %s\n", tok);
+				return 0;
+			}
+		} else {
+			fprintf(stderr, "unknown font attribute: %s\n", tok);
+			return 0;
+		}
+	}
+
+	sprintf(buf, "-*-%s-%s-%s-normal-*-0-%d-*-*-*-*-*-*", name, bold ? "bold" : "*",
+			italic ? "i" : "r", ptsz * 10);
+	return buf;
+}
+
 int parse_args(int argc, char **argv)
 {
 	int i;
@@ -357,7 +393,10 @@ int parse_args(int argc, char **argv)
 				fprintf(stderr, "-font must be followed by a font string\n");
 				return -1;
 			}
-			fontspec = argv[i];
+			if(!(fontspec = parse_font(argv[i]))) {
+				fprintf(stderr, "failed to parse font string\n");
+				return -1;
+			}
 
 		} else if(strcmp(argv[i], "-color") == 0) {
 			if(!argv[++i]) {
