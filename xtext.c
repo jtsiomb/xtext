@@ -44,11 +44,12 @@ Colormap cmap;
 XFontStruct *font;
 int shape_ev_base, shape_err_base;
 Pixmap mask;
-const char *fontspec = "-*-helvetica-bold-r-normal-*-34-*";
+const char *fontspec = "-*-helvetica-bold-r-normal-*-34-*-*-*-*-*-*-*";
 const char *colorstr, *shadcolstr;
 
-int win_width, win_height;
+int win_width, win_height, win_x, win_y;
 const char *init_text;
+int shape_pending, shape_dirty;
 
 #define MAX_TEXT_SIZE	256
 char textbuf[MAX_TEXT_SIZE];
@@ -56,6 +57,7 @@ int cur, len;
 
 XColor textcolor, shadowcolor;
 int shadow;
+
 
 void update(void);
 int proc_event(XEvent *ev);
@@ -68,6 +70,7 @@ enum {XPOINTS = 1, XLINES, XTRIANGLES, XQUADS, XLINESTRIP, XPOLYGON, XPOLYCONCAV
 void x_begin(int xprim);
 void x_end(void);
 void x_vertex(int x, int y);
+
 
 int main(int argc, char **argv)
 {
@@ -108,8 +111,10 @@ int main(int argc, char **argv)
 		XCloseDisplay(dpy);
 		return 1;
 	}
-	evmask = StructureNotifyMask | ExposureMask | KeyPressMask;
+	evmask = StructureNotifyMask | ExposureMask | KeyPressMask | ButtonPressMask |
+		ButtonReleaseMask | Button1MotionMask;
 	XSelectInput(dpy, win, evmask);
+	XShapeSelectInput(dpy, win, ShapeNotifyMask);
 
 	if(XStringListToTextProperty((char**)&title, 1, &txprop)) {
 		XSetWMName(dpy, win, &txprop);
@@ -162,6 +167,9 @@ int main(int argc, char **argv)
 		update();
 	}
 
+	/*XGrabButton(dpy, Button1, AnyModifier, win, False, ButtonReleaseMask |
+			Button1MotionMask, GrabModeAsync, GrabModeAsync, None, None);
+*/
 	XMapWindow(dpy, win);
 
 	do {
@@ -175,7 +183,8 @@ end:
 
 void draw(void)
 {
-	int baseline;
+	int baseline, abs_shadow;
+	int textx, shadx;
 
 	if(len) {
 		if(!mask) {
@@ -190,7 +199,22 @@ void draw(void)
 			}
 		}
 
-		baseline = win_height - font->descent - shadow;
+		if(shadow) {
+			if(shadow < 0) {
+				abs_shadow = -shadow;
+				textx = abs_shadow;
+				shadx = 0;
+			} else {
+				abs_shadow = shadow;
+				textx = 0;
+				shadx = shadow;
+			}
+
+			baseline = win_height - font->descent - abs_shadow;
+		} else {
+			textx = 0;
+			baseline = win_height - font->descent;
+		}
 
 		if(!shadow) {
 			XSetForeground(dpy, gc, textcolor.pixel);
@@ -199,19 +223,25 @@ void draw(void)
 			XSetForeground(dpy, gc, shadowcolor.pixel);
 			XFillRectangle(dpy, win, gc, 0, 0, win_width, win_height);
 			XSetForeground(dpy, gc, textcolor.pixel);
-			XDrawString(dpy, win, gc, 0, baseline, textbuf, len);
+			XDrawString(dpy, win, gc, textx, baseline, textbuf, len);
 		}
 
-		XSetForeground(dpy, gcmask, 0);
-		XFillRectangle(dpy, mask, gcmask, 0, 0, win_width, win_height);
-		XSetForeground(dpy, gcmask, 1);
+		if(shape_dirty) {
+			textbuf[len] = 0;
+			XSetForeground(dpy, gcmask, 0);
+			XFillRectangle(dpy, mask, gcmask, 0, 0, win_width, win_height);
+			XSetForeground(dpy, gcmask, 1);
 
-		XDrawString(dpy, mask, gcmask, 0, baseline, textbuf, len);
-		if(shadow) {
-			XDrawString(dpy, mask, gcmask, shadow, baseline + shadow, textbuf, len);
+			XDrawString(dpy, mask, gcmask, textx, baseline, textbuf, len);
+			if(shadow) {
+				XDrawString(dpy, mask, gcmask, shadx, baseline + abs_shadow, textbuf, len);
+			}
+			XSync(dpy, False);
+
+			XShapeCombineMask(dpy, win, ShapeBounding, 0, 0, mask, ShapeSet);
+			shape_pending = 1;
+			shape_dirty = 0;
 		}
-
-		XShapeCombineMask(dpy, win, ShapeBounding, 0, 0, mask, ShapeSet);
 	} else {
 		XSetForeground(dpy, gc, shadowcolor.pixel);
 		XFillRectangle(dpy, win, gc, 0, 0, win_width, win_height);
@@ -228,19 +258,24 @@ void draw(void)
 		x_vertex(win_width - 5, 0);
 		x_end();
 
-		XShapeCombineMask(dpy, win, ShapeBounding, 0, 0, None, ShapeSet);
+		if(shape_dirty) {
+			XShapeCombineMask(dpy, win, ShapeBounding, 0, 0, None, ShapeSet);
+			shape_dirty = 0;
+		}
 	}
 }
 
 void update(void)
 {
 	int width, height;
+	int abs_shadow = abs(shadow);
 
-	width = XTextWidth(font, textbuf, len) + shadow;
-	height = font->ascent + font->descent + shadow;
+	width = XTextWidth(font, textbuf, len) + abs_shadow;
+	height = font->ascent + font->descent + abs_shadow;
 
-	if(width && height) {
+	if(width && height && (width != win_width || height != win_height)) {
 		XResizeWindow(dpy, win, width, height);
+		shape_dirty = 1;
 	} else {
 		XClearArea(dpy, win, 0, 0, 0, 0, True);
 	}
@@ -299,9 +334,12 @@ int proc_event(XEvent *ev)
 	int i, count;
 	KeySym sym;
 	char keybuf[64];
+	static int prev_x, prev_y;
 
 	switch(ev->type) {
 	case ConfigureNotify:
+		win_x = ev->xconfigure.x;
+		win_y = ev->xconfigure.y;
 		if(ev->xconfigure.width != win_width || ev->xconfigure.height != win_height) {
 			win_width = ev->xconfigure.width;
 			win_height = ev->xconfigure.height;
@@ -316,6 +354,27 @@ int proc_event(XEvent *ev)
 	case Expose:
 		if(ev->xexpose.count > 0) break;
 		draw();
+		break;
+
+	case ButtonPress:
+		prev_x = ev->xbutton.x_root;
+		prev_y = ev->xbutton.y_root;
+		XGrabPointer(dpy, win, False, ButtonReleaseMask | Button1MotionMask,
+				GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
+		break;
+
+	case ButtonRelease:
+		XUngrabPointer(dpy, CurrentTime);
+		break;
+
+	case MotionNotify:
+		if(ev->xmotion.state & Button1MotionMask) {
+			int dx = ev->xmotion.x_root - prev_x;
+			int dy = ev->xmotion.y_root - prev_y;
+			prev_x = ev->xmotion.x_root;
+			prev_y = ev->xmotion.y_root;
+			XMoveWindow(dpy, win, win_x + dx, win_y + dy);
+		}
 		break;
 
 	case KeyPress:
@@ -380,7 +439,10 @@ int proc_event(XEvent *ev)
 		break;
 
 	default:
-		break;
+		if(ev->type == shape_ev_base + ShapeNotify) {
+			shape_pending = 0;
+			XClearArea(dpy, win, 0, 0, 0, 0, True);
+		}
 	}
 
 	return 0;
@@ -456,11 +518,10 @@ int parse_args(int argc, char **argv)
 			}
 
 		} else if(strcmp(argv[i], "-shadow") == 0) {
-			if(!argv[++i] || !isdigit(argv[i][0])) {
+			if(!argv[++i] || (shadow = atoi(argv[i])) == 0) {
 				fprintf(stderr, "-shadow must be followed by an offset\n");
 				return -1;
 			}
-			shadow = atoi(argv[i]);
 
 		} else if(strcmp(argv[i], "-color") == 0) {
 			if(!argv[++i]) {
