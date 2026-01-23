@@ -4,7 +4,7 @@ Xtext is a simple X utility for displaying shaped text banners.
 
 Usage
 -----
-You can start specify the initial text from the command line, or start with a
+You can start with some initial text from the command line, or start with a
 blank window. In both cases if the text window has focus, you can type and edit
 the text, and the display is updated automatically. Hit ctrl-q to quit.
 
@@ -14,9 +14,17 @@ Display "hello world" in red text:
 
     xtext -color red 'hello world'
 
-Use the times font:
+Use the times scalable 80pt font:
 
-    xtext -font '-*-times-bold-r-*-*-34-*' FooBar
+    xtext -font '-*-times-bold-r-*-*-0-800-*-*-*-*-*-*' FooBar
+
+Or the same with a simpler heuristic font description:
+
+    xtext -font times:b:80 FooBar
+
+Drop shadow, 8 pixels offset from the main text, using html-style hex color:
+
+    xtext -font helvetica:b:80 -color skyblue -shadow 8 -shadcol 661155 FooBar
 
 License
 -------
