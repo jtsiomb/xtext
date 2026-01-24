@@ -353,6 +353,11 @@ void delete_word(int rel)
 	}
 }
 
+static Bool match_evmotion(Display *dpy, XEvent *ev, XPointer arg)
+{
+	return ev->type == MotionNotify;
+}
+
 int proc_event(XEvent *ev)
 {
 	int i, count;
@@ -381,23 +386,34 @@ int proc_event(XEvent *ev)
 		break;
 
 	case ButtonPress:
-		prev_x = ev->xbutton.x_root;
-		prev_y = ev->xbutton.y_root;
-		XGrabPointer(dpy, win, False, ButtonReleaseMask | Button1MotionMask,
-				GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
+		if(ev->xbutton.button == Button1) {
+			prev_x = ev->xbutton.x_root;
+			prev_y = ev->xbutton.y_root;
+			XGrabPointer(dpy, win, False, ButtonReleaseMask | Button1MotionMask,
+					GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
+		}
 		break;
 
 	case ButtonRelease:
-		XUngrabPointer(dpy, CurrentTime);
+		if(ev->xbutton.button == Button1) {
+			XUngrabPointer(dpy, CurrentTime);
+		}
 		break;
 
 	case MotionNotify:
 		if(ev->xmotion.state & Button1MotionMask) {
-			int dx = ev->xmotion.x_root - prev_x;
-			int dy = ev->xmotion.y_root - prev_y;
-			prev_x = ev->xmotion.x_root;
-			prev_y = ev->xmotion.y_root;
-			XMoveWindow(dpy, win, win_x + dx, win_y + dy);
+			int dx = 0, dy = 0;
+
+			do {
+				dx += ev->xmotion.x_root - prev_x;
+				dy += ev->xmotion.y_root - prev_y;
+				prev_x = ev->xmotion.x_root;
+				prev_y = ev->xmotion.y_root;
+			} while(XCheckIfEvent(dpy, ev, match_evmotion, 0));
+
+			win_x += dx;
+			win_y += dy;
+			XMoveWindow(dpy, win, win_x, win_y);
 		}
 		break;
 
