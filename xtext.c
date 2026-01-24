@@ -367,9 +367,10 @@ int proc_event(XEvent *ev)
 
 	switch(ev->type) {
 	case ConfigureNotify:
-		win_x = ev->xconfigure.x;
-		win_y = ev->xconfigure.y;
+		/*printf("ConfigureNotify[%c] x,y: %d,%d size: %dx%d\n", ev->xconfigure.send_event ? 'S' : ' ',
+				ev->xconfigure.x, ev->xconfigure.y, ev->xconfigure.width, ev->xconfigure.height);*/
 		if(ev->xconfigure.width != win_width || ev->xconfigure.height != win_height) {
+			/* resize event */
 			win_width = ev->xconfigure.width;
 			win_height = ev->xconfigure.height;
 
@@ -377,6 +378,10 @@ int proc_event(XEvent *ev)
 				XFreePixmap(dpy, mask);
 				mask = 0;
 			}
+		} else {
+			/* move event */
+			win_x = ev->xconfigure.x;
+			win_y = ev->xconfigure.y;
 		}
 		break;
 
@@ -411,6 +416,7 @@ int proc_event(XEvent *ev)
 				prev_y = ev->xmotion.y_root;
 			} while(XCheckIfEvent(dpy, ev, match_evmotion, 0));
 
+			/*printf("move: [%d,%d] %d,%d -> %d,%d\n", dx, dy, win_x, win_y, win_x + dx, win_y + dy);*/
 			win_x += dx;
 			win_y += dy;
 			XMoveWindow(dpy, win, win_x, win_y);
