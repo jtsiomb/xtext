@@ -259,7 +259,7 @@ void update(void)
 	width = XTextWidth(font, textbuf, len) + abs_shadow;
 	height = font->ascent + font->descent + abs_shadow;
 
-	if(!width) {
+	if(width <= abs_shadow) {
 		width = 64;
 	}
 
