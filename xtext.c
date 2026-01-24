@@ -48,10 +48,9 @@ const char *fontspec = "-*-helvetica-bold-r-normal-*-34-*-*-*-*-*-*-*";
 const char *colorstr, *shadcolstr;
 
 int win_width, win_height, win_x, win_y;
-const char *init_text;
 int shape_pending, shape_dirty;
 
-#define MAX_TEXT_SIZE	256
+#define MAX_TEXT_SIZE	512
 char textbuf[MAX_TEXT_SIZE];
 int cur, len;
 
@@ -105,7 +104,7 @@ int main(int argc, char **argv)
 	xattr.colormap = cmap = DefaultColormap(dpy, scr);
 	xattr_mask = CWBackPixel | CWColormap;
 
-	if(!(win = XCreateWindow(dpy, rootwin, 0, 0, 128, 128, 0, CopyFromParent, InputOutput,
+	if(!(win = XCreateWindow(dpy, rootwin, 0, 0, 64, 64, 0, CopyFromParent, InputOutput,
 					CopyFromParent, xattr_mask, &xattr))) {
 		fprintf(stderr, "failed to create window\n");
 		XCloseDisplay(dpy);
@@ -155,21 +154,8 @@ int main(int argc, char **argv)
 		shadowcolor.pixel = BlackPixel(dpy, scr);
 	}
 
-	if(init_text) {
-		len = strlen(init_text);
-		if(strlen(init_text) >= MAX_TEXT_SIZE) {
-			memcpy(textbuf, init_text, MAX_TEXT_SIZE);
-			len = MAX_TEXT_SIZE;
-		} else {
-			strcpy(textbuf, init_text);
-		}
-		cur = len;
-		update();
-	}
+	if(len) update();
 
-	/*XGrabButton(dpy, Button1, AnyModifier, win, False, ButtonReleaseMask |
-			Button1MotionMask, GrabModeAsync, GrabModeAsync, None, None);
-*/
 	XMapWindow(dpy, win);
 
 	do {
@@ -273,7 +259,11 @@ void update(void)
 	width = XTextWidth(font, textbuf, len) + abs_shadow;
 	height = font->ascent + font->descent + abs_shadow;
 
-	if(width && height && (width != win_width || height != win_height)) {
+	if(!width) {
+		width = 64;
+	}
+
+	if(width != win_width || height != win_height) {
 		XResizeWindow(dpy, win, width, height);
 		shape_dirty = 1;
 	} else {
@@ -306,27 +296,61 @@ void insert(int c)
 	update();
 }
 
+void delete_range(int rel)
+{
+	int start, end;
+
+	if(rel < 0) {
+		end = cur;
+		start = cur + rel < 0 ? 0 : cur + rel;
+
+		if(start == end) return;
+
+		if(end != len) {
+			memmove(textbuf + start, textbuf + end, len - end);
+		}
+		cur = start;
+		len -= end - start;
+	} else {
+		start = cur;
+		end = cur + rel > len ? len : cur + rel;
+
+		if(start == end) return;
+
+		memmove(textbuf + start, textbuf + end, len - end);
+		len -= end - start;
+	}
+
+	update();
+}
+
 void delete(int rel)
 {
 	if(rel < 0) {
 		/* backspace */
 		if(cur == 0) return;
-
-		if(cur == len) {
-			textbuf[--cur] = 0;
-		} else {
-			memmove(textbuf + cur - 1, textbuf + cur, len - cur);
-			cur--;
-		}
+		delete_range(-1);
 	} else {
 		/* delete */
 		if(cur == len) return;
-
-		memmove(textbuf + cur, textbuf + cur + 1, len - cur - 1);
+		delete_range(1);
 	}
-	len--;
+}
 
-	update();
+void delete_word(int rel)
+{
+	int start;
+
+	if(rel >= 0) return;
+
+	start = cur;
+	while(start > 0 && !isspace(textbuf[start])) {
+		start--;
+	}
+
+	if(start != cur) {
+		delete_range(start - cur);
+	}
 }
 
 int proc_event(XEvent *ev)
@@ -415,6 +439,21 @@ int proc_event(XEvent *ev)
 					update();
 				}
 				return 0;
+
+			case XK_w:
+			case XK_W:
+				if(ev->xkey.state & ControlMask) {
+					delete_word(-1);
+				}
+				break;
+
+			case XK_u:
+			case XK_U:
+				if(ev->xkey.state & ControlMask) {
+					len = cur = 0;
+					update();
+				}
+				break;
 
 			default:
 				break;
@@ -538,7 +577,9 @@ int parse_args(int argc, char **argv)
 			shadcolstr = argv[i];
 
 		} else {
-			if(argv[i][0] == '-' || init_text) {
+			char *str;
+
+			if(argv[i][0] == '-') {
 				printf("Usage: %s [options] [text]\n", argv[0]);
 				printf("Options:\n");
 				printf(" -font <X font desc>\n");
@@ -552,7 +593,15 @@ int parse_args(int argc, char **argv)
 				}
 				return -1;
 			}
-			init_text = argv[i];
+
+			if(len > 0 && len < MAX_TEXT_SIZE) {
+				textbuf[len++] = ' ';
+			}
+			str = argv[i];
+			while(*str && len < MAX_TEXT_SIZE) {
+				textbuf[len++] = *str++;
+			}
+			cur = len;
 		}
 	}
 
