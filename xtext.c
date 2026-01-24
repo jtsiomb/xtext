@@ -649,15 +649,15 @@ void x_end(void)
 
 	switch(prim) {
 	case XPOINTS:
-		XDrawPoints(dpy, win, gc, vptr, nverts, CoordModeOrigin);
+		XDrawPoints(dpy, win, gc, verts, nverts, CoordModeOrigin);
 		break;
 
 	case XLINES:
-		XDrawSegments(dpy, win, gc, (XSegment*)vptr, nverts / 2);
+		XDrawSegments(dpy, win, gc, (XSegment*)verts, nverts / 2);
 		break;
 
 	case XLINESTRIP:
-		XDrawLines(dpy, win, gc, vptr, nverts, CoordModeOrigin);
+		XDrawLines(dpy, win, gc, verts, nverts, CoordModeOrigin);
 		break;
 
 	case XTRIANGLES:
